@@ -603,6 +603,8 @@ CM_API cm_error cm_load_new(const char *dir, const char *runtime_config, cm_shar
 /// If the store is interrupted, discard the directory even if it can be loaded.
 /// Remove it with cm_remove_stored() in CM_REMOVE_FORCED mode.
 /// The stored files are durable only after cm_sync_stored() succeeds.
+/// Once the hash tree has been cleared, backing stores copied from the initial state are stored without cached
+/// hash-tree data.
 CM_API cm_error cm_store(const cm_machine *m, const char *dir, cm_sharing_mode sharing);
 
 /// \brief Clones a machine stored from source directory to destination directory.

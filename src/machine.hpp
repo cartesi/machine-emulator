@@ -74,6 +74,7 @@ private:
     machine_console m_console;            ///< Console instance
     mutable machine_address_ranges m_ars; ///< Address ranges
     mutable hash_tree m_ht;               ///< Top level hash tree
+    bool m_hash_tree_cleared{false};      ///< True once clear_hash_tree() has discarded the cached hash-tree data
     processor_state *const m_s;           ///< Big machine processor state
     uarch_processor_state *const m_us;    ///< Microarchitecture processor state
 
@@ -467,6 +468,7 @@ public:
     /// \details Resets tree storage to freshly initialized values, updating shared backing stores in place.
     /// Hashes are rebuilt lazily from machine state on the next hash or proof request. Statistics are kept.
     void clear_hash_tree() noexcept {
+        m_hash_tree_cleared = true;
         m_ht.clear(m_ars);
     }
 

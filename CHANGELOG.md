@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+- Fixed a load with `clear_hash_tree` validating the cached hash-tree data it discards
+- Fixed `store` copying cached hash-tree files that `clear_hash_tree` discarded
 
 ## [0.23.0] - 2026-11-24
 ### Added

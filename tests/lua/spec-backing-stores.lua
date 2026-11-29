@@ -1445,6 +1445,211 @@ describe("backing stores", function()
         end)
     end)
 
+    describe("clear_hash_tree", function()
+        local ram_length = 0x4000
+        local ram_trees = string.format("/%016x-%x", cartesi.AR_RAM_START, ram_length)
+
+        -- Stores a machine whose RAM holds the given byte, with an up-to-date hash tree, and returns its root hash
+        local function store_machine(directory, byte)
+            local machine <close> = cartesi.machine({ ram = { length = ram_length }, hash_tree = { phtc_size = 32 } })
+            machine:write_memory(cartesi.AR_RAM_START, string.rep(byte, ram_length))
+            local root_hash = machine:get_root_hash()
+            machine:store(directory)
+            return root_hash
+        end
+
+        local function read_if_exists(filename)
+            return filesystem.exists(filename) and filesystem.read_file(filename) or nil
+        end
+
+        local function overwrite(offset, bytes)
+            return function(filename)
+                local data = filesystem.read_file(filename)
+                filesystem.write_file(data:sub(1, offset) .. bytes .. data:sub(offset + #bytes + 1), filename)
+            end
+        end
+
+        -- The first page cache entry, as laid out in the metadata tests above, and the sparse root node, whose
+        -- layout src/hash-tree.hpp pins
+        local borrow_first_entry = overwrite(32 + 24, string.pack("<I8", 1))
+        local change_root_log2_size = overwrite(64 + 24, string.pack("<I4", 1))
+
+        for _, damage in ipairs({
+            { "a missing dense hash tree", ram_trees .. ".dht", filesystem.remove_file, "unable to open backing file" },
+            { "a missing dirty page tree", ram_trees .. ".dpt", filesystem.remove_file, "unable to open backing file" },
+            {
+                "a truncated sparse hash tree",
+                "/hash_tree.sht",
+                function(filename)
+                    filesystem.truncate_file(filename, 0)
+                end,
+                "length",
+            },
+            { "a borrowed page cache entry", "/hash_tree.phtc", borrow_first_entry, "corrupted page hash-tree cache" },
+        }) do
+            it("should ignore " .. damage[1] .. " of an unshared machine", function()
+                local _ <close>, directory = tests_util.scope_temp_pathname()
+                local root_hash = store_machine(directory, "A")
+                local _ <close> = tests_util.scope_exit(function()
+                    cartesi.machine:remove_stored(directory)
+                end)
+                local filename = directory .. damage[2]
+                damage[3](filename)
+                local damaged = read_if_exists(filename)
+                expect.fail(function()
+                    local _ <close> = cartesi.machine(directory, {}, cartesi.SHARING_NONE)
+                end, damage[4])
+                do
+                    local machine <close> = cartesi.machine(directory, { clear_hash_tree = true }, cartesi.SHARING_NONE)
+                    expect.equal(machine:get_root_hash(), root_hash)
+                end
+                expect.equal(read_if_exists(filename), damaged)
+            end)
+        end
+
+        for _, damage in ipairs({
+            { "a missing sparse hash tree", "/hash_tree.sht", filesystem.remove_file, "unable to open backing file" },
+            { "a missing page cache", "/hash_tree.phtc", filesystem.remove_file, "unable to open backing file" },
+            { "an inconsistent sparse hash tree", "/hash_tree.sht", change_root_log2_size, "inconsistent sparse" },
+            { "a borrowed page cache entry", "/hash_tree.phtc", borrow_first_entry, "corrupted page hash-tree cache" },
+        }) do
+            it("should reset " .. damage[1] .. " of a shared machine", function()
+                local _ <close>, directory = tests_util.scope_temp_pathname()
+                local root_hash = store_machine(directory, "A")
+                local _ <close> = tests_util.scope_exit(function()
+                    cartesi.machine:remove_stored(directory)
+                end)
+                damage[3](directory .. damage[2])
+                expect.fail(function()
+                    local _ <close> = cartesi.machine(directory, {}, cartesi.SHARING_ALL)
+                end, damage[4])
+                do
+                    -- Closed before any hash request, so the files hold only what the clear left
+                    local _ <close> = cartesi.machine(directory, { clear_hash_tree = true }, cartesi.SHARING_ALL)
+                end
+                local machine <close> = cartesi.machine(directory, {}, cartesi.SHARING_ALL)
+                expect.equal(machine:get_root_hash(), root_hash)
+            end)
+        end
+
+        it("should refuse a truncated sparse hash tree of a shared machine", function()
+            local _ <close>, directory = tests_util.scope_temp_pathname()
+            store_machine(directory, "A")
+            local _ <close> = tests_util.scope_exit(function()
+                cartesi.machine:remove_stored(directory)
+            end)
+            filesystem.truncate_file(directory .. "/hash_tree.sht", 0)
+            -- Resetting it would take resizing a file before the mapping has checked it
+            expect.fail(function()
+                local _ <close> = cartesi.machine(directory, { clear_hash_tree = true }, cartesi.SHARING_ALL)
+            end, "length")
+        end)
+
+        it("should store shared ranges as they are and unshared ranges without their cleared trees", function()
+            local flash_start, flash_length = 0x0080000000000000, 0x2000
+            local flash_trees = string.format("/%016x-%x", flash_start, flash_length)
+
+            -- Stores a machine whose RAM and shared flash drive hold the given byte, with an up-to-date hash tree
+            local function store_mixed_machine(directory, byte)
+                local _ <close>, flash_filename = filesystem.write_scope_temp_file(string.rep(byte, flash_length))
+                local machine <close> = cartesi.machine({
+                    ram = { length = ram_length },
+                    flash_drive = {
+                        {
+                            start = flash_start,
+                            length = flash_length,
+                            backing_store = { data_filename = flash_filename, shared = true },
+                        },
+                    },
+                    hash_tree = { phtc_size = 32 },
+                })
+                machine:write_memory(cartesi.AR_RAM_START, string.rep(byte, ram_length))
+                machine:get_root_hash()
+                machine:store(directory)
+            end
+
+            local _ <close>, directory = tests_util.scope_temp_pathname()
+            local _ <close>, donor_directory = tests_util.scope_temp_pathname()
+            local _ <close>, copy_directory = tests_util.scope_temp_pathname()
+            store_mixed_machine(directory, "A")
+            local _ <close> = tests_util.scope_exit(function()
+                cartesi.machine:remove_stored(directory)
+            end)
+            store_mixed_machine(donor_directory, "B")
+            local _ <close> = tests_util.scope_exit(function()
+                cartesi.machine:remove_stored(donor_directory)
+            end)
+            for _, trees in ipairs({ ram_trees, flash_trees }) do
+                filesystem.write_file(
+                    filesystem.read_file(donor_directory .. trees .. ".dht"),
+                    directory .. trees .. ".dht"
+                )
+            end
+            local root_hash
+            do
+                local machine <close> = cartesi.machine(directory, { clear_hash_tree = true }, cartesi.SHARING_CONFIG)
+                machine:write_memory(flash_start, string.rep("D", flash_length))
+                root_hash = machine:get_root_hash()
+                -- The store rolls this back
+                machine:write_memory(cartesi.AR_RAM_START, string.rep("C", ram_length))
+                machine:store(copy_directory, cartesi.SHARING_CONFIG)
+            end
+            local _ <close> = tests_util.scope_exit(function()
+                cartesi.machine:remove_stored(copy_directory)
+            end)
+            local copy <close> = cartesi.machine(copy_directory, {}, cartesi.SHARING_NONE)
+            expect.equal(copy:read_memory(cartesi.AR_RAM_START, ram_length), string.rep("A", ram_length))
+            expect.equal(copy:read_memory(flash_start, flash_length), string.rep("D", flash_length))
+            expect.equal(copy:get_root_hash(), root_hash)
+        end)
+
+        for _, clear in ipairs({ "runtime option", "method" }) do
+            for _, sharing in ipairs({ "SHARING_NONE", "SHARING_CONFIG" }) do
+                it("should not store trees cleared by the " .. clear .. " with " .. sharing, function()
+                    local _ <close>, directory = tests_util.scope_temp_pathname()
+                    local _ <close>, donor_directory = tests_util.scope_temp_pathname()
+                    local _ <close>, copy_directory = tests_util.scope_temp_pathname()
+                    local root_hash = store_machine(directory, "A")
+                    local _ <close> = tests_util.scope_exit(function()
+                        cartesi.machine:remove_stored(directory)
+                    end)
+                    local donor_root_hash = store_machine(donor_directory, "B")
+                    local _ <close> = tests_util.scope_exit(function()
+                        cartesi.machine:remove_stored(donor_directory)
+                    end)
+                    -- A clean dirty page tree makes the load trust a dense hash tree of other data
+                    filesystem.write_file(
+                        filesystem.read_file(donor_directory .. ram_trees .. ".dht"),
+                        directory .. ram_trees .. ".dht"
+                    )
+                    do
+                        local runtime_config = { clear_hash_tree = clear == "runtime option" }
+                        local machine <close> = cartesi.machine(directory, runtime_config, cartesi.SHARING_NONE)
+                        if clear == "method" then
+                            expect.equal(machine:get_root_hash(), donor_root_hash)
+                            machine:clear_hash_tree()
+                        end
+                        expect.equal(machine:get_root_hash(), root_hash)
+                        -- The store rolls this back, and no longer finds the option in the runtime config
+                        machine:write_memory(cartesi.AR_RAM_START, string.rep("C", ram_length))
+                        machine:set_runtime_config({})
+                        machine:store(copy_directory, cartesi[sharing])
+                    end
+                    local _ <close> = tests_util.scope_exit(function()
+                        cartesi.machine:remove_stored(copy_directory)
+                    end)
+                    for _, extension in ipairs({ ".dht", ".dpt" }) do
+                        local tree = filesystem.read_file(copy_directory .. ram_trees .. extension)
+                        expect.equal(tree, string.rep("\0", #tree))
+                    end
+                    local copy <close> = cartesi.machine(copy_directory, {}, cartesi.SHARING_NONE)
+                    expect.equal(copy:read_memory(cartesi.AR_RAM_START, ram_length), string.rep("A", ram_length))
+                    expect.equal(copy:get_root_hash(), root_hash)
+                end)
+            end
+        end
+    end)
+
     describe("remove_stored", function()
         -- Stores a small machine and returns its parent owner, directory, and file names.
         local function store_machine()

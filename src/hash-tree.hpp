@@ -143,8 +143,8 @@ public:
     using nodes_view_type = std::span<node_type>;
     using sibling_hashes_type = std::vector<machine_hash>;
 
-    hash_tree(const hash_tree_config &config, uint64_t concurrency, const nodes_type &init_sparse_nodes);
-    hash_tree(const hash_tree_config &config, uint64_t concurrency, machine_address_ranges &mars,
+    hash_tree(const hash_tree_config &config, uint64_t concurrency, bool clear, const nodes_type &init_sparse_nodes);
+    hash_tree(const hash_tree_config &config, uint64_t concurrency, bool clear, machine_address_ranges &mars,
         const std::string &dir, scope_remove &remover);
 
     hash_tree(const hash_tree &other) = delete;

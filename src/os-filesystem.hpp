@@ -217,6 +217,7 @@ public:
     [[nodiscard]] std::string release();
 
 private:
+    friend void write_durable_file(const std::string &filename, std::span<const uint8_t> data);
     explicit temporary_file(std::pair<FILE *, std::string> result) noexcept;
     FILE *m_file = nullptr;
     std::string m_path;
@@ -230,6 +231,7 @@ private:
 
 /// \brief Writes through a temporary file, syncs it, and renames it onto the destination.
 /// \details The caller must sync the parent directory to make the rename durable.
+/// The file gets the mode write_file() gives a new file, even when it replaces an existing one.
 void write_durable_file(const std::string &filename, std::span<const uint8_t> data);
 
 } // namespace cartesi::os

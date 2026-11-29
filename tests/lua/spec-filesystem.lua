@@ -294,6 +294,39 @@ describe("filesystem", function()
         filesystem.remove_directory(dirname .. "/busy")
     end)
 
+    if has_posix then
+        it("creates durable files with the mode of written files", function()
+            local scope <close>, dirname = new_scope_directory() -- luacheck: ignore 211
+            local function get_mode(filename)
+                return assert(stat.stat(filename)).st_mode & tonumber("777", 8)
+            end
+            local saved = stat.umask(0)
+            local restore <close> = setmetatable({}, { -- luacheck: ignore 211
+                __close = function()
+                    stat.umask(saved)
+                end,
+            })
+            -- With no umask a file shows the mode requested for it
+            for _, mask in ipairs({ "000", "022", "077" }) do
+                stat.umask(tonumber(mask, 8))
+                local written = dirname .. "/written-" .. mask
+                local durable = dirname .. "/durable-" .. mask
+                filesystem.write_file("contents", written)
+                filesystem.write_durable_file("contents", durable)
+                expect.equal(get_mode(durable), get_mode(written))
+                -- A replacement gets the same mode, not the one of the file it replaces
+                assert(stat.chmod(durable, tonumber("640", 8)))
+                filesystem.write_durable_file("replaced", durable)
+                expect.equal(get_mode(durable), get_mode(written))
+                -- Temporary files stay private to their owner
+                local temporary <close> = filesystem.new_temporary_file(dirname, "temp.")
+                expect.equal(get_mode(temporary.path), tonumber("600", 8))
+                filesystem.remove_file(written)
+                filesystem.remove_file(durable)
+            end
+        end)
+    end
+
     it("refuses to sync a file after a failed write", function()
         local scope <close>, dirname = new_scope_directory() -- luacheck: ignore 211
         local filename = dirname .. "/state.json"

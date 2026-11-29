@@ -123,6 +123,7 @@ CM_API cm_error cm_filesystem_write_file(const char *path, const uint8_t *data, 
 /// \param length Number of input bytes.
 /// \returns 0 for success, non zero code for error.
 /// \details The caller must sync the parent directory to make the rename durable.
+/// The file gets the mode cm_filesystem_write_file() gives a new file, even when it replaces an existing one.
 CM_API cm_error cm_filesystem_write_durable_file(const char *path, const uint8_t *data, uint64_t length);
 
 /// \brief Removes a file. Returns 0 for success, non zero code for error.

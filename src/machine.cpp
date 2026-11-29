@@ -306,7 +306,7 @@ machine::machine(machine_config c, machine_runtime_config r, const std::string &
     m_r{std::move(r)}, // NOLINT(hicpp-move-const-arg,performance-move-const-arg)
     m_console{m_r.console},
     m_ars{m_c, m_r, m_console, dir, remover},
-    m_ht{m_c.hash_tree, m_r.concurrency.update_hash_tree, m_ars, dir, remover},
+    m_ht{m_c.hash_tree, m_r.concurrency.update_hash_tree, m_r.clear_hash_tree, m_ars, dir, remover},
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     m_s{reinterpret_cast<processor_state *>(
         m_ars.find(AR_SHADOW_STATE_START, AR_SHADOW_STATE_LENGTH).get_host_memory())},
@@ -465,8 +465,9 @@ void machine::store(const std::string &dir, sharing_mode sharing) const {
             }
             os::copy_file(c.data_filename, data_filename, ar.get_length());
             remover.add_file(data_filename);
-            // Only a pair of trees describes the data. Without one, blank trees make the load rehash it.
-            if (!c.dht_filename.empty() && !c.dpt_filename.empty()) {
+            // Only a pair of trees describes the data. Without one, or with one that clear_hash_tree() distrusted,
+            // blank trees make the load rehash it.
+            if (!m_hash_tree_cleared && !c.dht_filename.empty() && !c.dpt_filename.empty()) {
                 os::copy_file(c.dht_filename, dht_filename);
                 remover.add_file(dht_filename);
                 os::copy_file(c.dpt_filename, dpt_filename);

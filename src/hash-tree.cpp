@@ -994,9 +994,10 @@ static int get_concurrency([[maybe_unused]] uint64_t value) {
 #endif
 }
 
-hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, const nodes_type &init_sparse_nodes) :
+hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, bool clear,
+    const nodes_type &init_sparse_nodes) :
     m_page_cache{variant_hasher{config.hash_function}, static_cast<size_t>(config.phtc_size), config.phtc_filename,
-        config.shared},
+        config.shared, clear},
     m_mapped_memory{init_sparse_nodes.size() * sizeof(node_type), os::mapped_memory_flags{.shared = config.shared},
         config.sht_filename},
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -1008,8 +1009,8 @@ hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, const
         throw std::runtime_error{"inconsistent amount of sparse hash tree nodes"};
     }
     // If root node log2_size is zero, then sparse nodes are not initialized yet
-    if (m_sparse_nodes[1].log2_size == 0) {
-        // Initialize sparse nodes in case of newly created memory mapping
+    if (clear || m_sparse_nodes[1].log2_size == 0) {
+        // Initialize sparse nodes in case of newly created or cleared memory mapping
         std::ranges::copy(init_sparse_nodes, m_sparse_nodes.begin());
     } else {
         // Validate sparse nodes consistency
@@ -1022,7 +1023,7 @@ hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, const
     }
 }
 
-hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, machine_address_ranges &mars,
+hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, bool clear, machine_address_ranges &mars,
     const std::string &dir, scope_remove &remover) :
     hash_tree(
         [&] { // Create hash tree backing stores if needed
@@ -1034,22 +1035,32 @@ hash_tree::hash_tree(const hash_tree_config &config, uint64_t concurrency, machi
                 c.sht_filename = machine_config::get_sht_filename(dir);
                 c.phtc_filename = machine_config::get_phtc_filename(dir);
             }
+            if (clear && !c.shared) {
+                // The contents are about to be cleared and unshared files are never written, so opening
+                // them could only make the load fail. Without a name, the storage is anonymous memory.
+                c.sht_filename.clear();
+                c.phtc_filename.clear();
+            }
+            // Storage to be cleared may be missing
+            const auto should_create = [&](const std::string &filename) {
+                return c.create || (clear && !os::exists(filename));
+            };
 
             // Create sht storage
-            if (!c.sht_filename.empty() && c.shared && c.create) { // Create new file
+            if (!c.sht_filename.empty() && c.shared && should_create(c.sht_filename)) { // Create new file
                 os::truncate_file(c.sht_filename, hash_tree::get_sht_storage_length(mars), true);
                 remover.add_file(c.sht_filename);
             }
 
             // Create phtc storage
-            if (!c.phtc_filename.empty() && c.shared && c.create) { // Create new file
+            if (!c.phtc_filename.empty() && c.shared && should_create(c.phtc_filename)) { // Create new file
                 os::truncate_file(c.phtc_filename, hash_tree::get_phtc_storage_length(c), true);
                 remover.add_file(c.phtc_filename);
             }
 
             return c;
         }(),
-        concurrency, create_nodes(mars)) {}
+        concurrency, clear, create_nodes(mars)) {}
 
 void hash_tree::set_concurrency(uint64_t concurrency) noexcept {
     m_concurrency = get_concurrency(concurrency);

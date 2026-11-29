@@ -29,6 +29,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include "address-range-constants.hpp"
@@ -304,6 +305,17 @@ machine_address_ranges::machine_address_ranges(const machine_config &config,
         // Copy backing stores and mark them as shared. The machine stores the config once fully built.
         prepare_ar_backing_stores_for_share(config, c, remover);
     } else { // A machine that may be partially or fully in-memory
+        if (runtime_config.clear_hash_tree) {
+            // The trees are about to be cleared and unshared files are never written, so opening them
+            // could only make the load fail. Without a name, a tree is anonymous memory, all dirty.
+            c.for_each_backing_store(
+                [](std::string_view, std::string_view, uint64_t, uint64_t, backing_store_config &bs) {
+                    if (!bs.shared) {
+                        bs.dht_filename.clear();
+                        bs.dpt_filename.clear();
+                    }
+                });
+        }
         // Create and truncate backing stores as necessary
         prepare_ar_backing_stores(c, remover);
     }

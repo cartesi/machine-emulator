@@ -408,8 +408,11 @@ public:
     /// \tparam H Hasher type
     /// \param h Hasher object
     /// \param num_entries Number of entries in cache
+    /// \param backing_filename Backing file for the cache, or empty for none
+    /// \param shared True if changes are to reach the backing file
+    /// \param clear True if the contents of the backing file are to be discarded rather than validated
     template <IHasher H>
-    page_hash_tree_cache(H &&h, size_t num_entries, const std::string &backing_filename, bool shared) :
+    page_hash_tree_cache(H &&h, size_t num_entries, const std::string &backing_filename, bool shared, bool clear) :
         m_mapped_memory{get_storage_length(num_entries), os::mapped_memory_flags{.shared = shared}, backing_filename},
         // get_storage_length() checks all layout arithmetic before mapping, and mapped_memory
         // requires an exact backing-file length. All following regions fit within that mapping.
@@ -427,7 +430,7 @@ public:
         m_map.reserve(num_entries);
 
         // Initialize mapped memory if needed
-        if (m_initialized == initialized_tag::uninitialized) {
+        if (clear || m_initialized == initialized_tag::uninitialized) {
             // Use placement new to initialize the mapped list, entries, and payloads.
             new (&m_lru) lru;
             new (m_entries.data()) entry_metadata[num_entries];

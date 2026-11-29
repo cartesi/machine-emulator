@@ -39,10 +39,12 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <random>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <tuple>
 #include <utility>
@@ -68,6 +70,9 @@ namespace cartesi::os {
 constexpr auto S_WRITE_ALL = S_IWUSR | S_IWGRP | S_IWOTH;
 constexpr auto S_CREATE_DIRECTORY = S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
 constexpr auto S_CREATE_FILE = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+// Mode POSIX fopen() creates files with, which leaves group and other permissions to the umask.
+// S_CREATE_FILE denies them write under any umask.
+constexpr auto S_FOPEN_FILE = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
 constexpr auto S_ACCESS_ALL = S_IRWXU | S_IRWXG | S_IRWXO;
 
 using namespace std::string_literals;
@@ -696,19 +701,33 @@ static std::pair<FILE *, std::string> open_temporary_file(int fd, std::string pa
     return {file, std::move(path)};
 }
 
-std::pair<FILE *, std::string> create_temporary_file(const std::string &dirname, const std::string &prefix) {
+// Creates a new file with a unique name. The umask removes permissions from the given mode.
+// mkostemp() does the same but always asks for an owner-only file.
+static std::pair<FILE *, std::string> create_unique_file(const std::string &dirname, const std::string &prefix,
+    mode_t mode) {
     // Joining adds no separator after a root such as "/" or "\", which Windows would read as a network path
     const auto template_path = (std::filesystem::path(dirname) / (prefix + "XXXXXX"s)).string();
-#ifdef _WIN32
-    // _mktemp_s only picks a name, so creation retries until an exclusive open succeeds
+#ifndef _WIN32
+    static constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    std::random_device device;
+#endif
+    // A picked name may already exist, or another process may take it before the file is created.
+    // An exclusive open then fails with EEXIST and a new name is tried.
     for (int attempt = 0; attempt < 100; ++attempt) {
         auto path = template_path;
+#ifndef _WIN32
+        for (auto &c : std::span(path).last(6)) {
+            c = alphabet[device() % alphabet.size()];
+        }
+#else
+        // Picks a name not in use. A failure means a malformed template or no name left, so it is not retried
         if (_mktemp_s(path.data(), path.size() + 1) != 0) {
             throw make_path_system_error(errno, "unable to create temporary file"s, template_path,
                 "_mktemp_s() failed"s);
         }
+#endif
         const auto fd = open(path.c_str(), O_CREAT | O_EXCL | O_RDWR | O_BINARY | O_CLOEXEC, // NOLINT
-            S_IRUSR | S_IWUSR);
+            mode);
         if (fd >= 0) {
             return open_temporary_file(fd, std::move(path));
         }
@@ -717,14 +736,10 @@ std::pair<FILE *, std::string> create_temporary_file(const std::string &dirname,
         }
     }
     throw make_path_system_error(EEXIST, "unable to create temporary file"s, template_path);
-#else
-    auto path = template_path;
-    const auto fd = mkostemp(path.data(), O_CLOEXEC);
-    if (fd < 0) {
-        throw make_path_system_error(errno, "unable to create temporary file"s, template_path, "mkostemp() failed"s);
-    }
-    return open_temporary_file(fd, std::move(path));
-#endif
+}
+
+std::pair<FILE *, std::string> create_temporary_file(const std::string &dirname, const std::string &prefix) {
+    return create_unique_file(dirname, prefix, S_IRUSR | S_IWUSR);
 }
 
 void sync_file(const std::string &filename) {
@@ -958,7 +973,7 @@ std::string write_temp_file(std::span<const uint8_t> data) {
 
 void write_durable_file(const std::string &filename, std::span<const uint8_t> data) {
     const auto basename = std::filesystem::path(filename).filename().string();
-    temporary_file file(get_parent_directory(filename), basename + ".tmp.");
+    temporary_file file(create_unique_file(get_parent_directory(filename), basename + ".tmp.", S_FOPEN_FILE));
     file.write(data);
     sync_file_stream(file.get_file(), file.get_path());
     file.rename(filename);

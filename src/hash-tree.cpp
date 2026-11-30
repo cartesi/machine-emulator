@@ -384,7 +384,7 @@ bool hash_tree::return_updated_dirty_pages(address_ranges ars, dirty_pages &batc
         auto &ar = ars[ar_index];
         auto offset = br.get_paddr_page() - ar.get_start();
         if (page_hash_tree_cache::return_entry(br)) {
-            // If page hash was changed during update, or a failed update may have stored it without its ancestors
+            // If page hash was changed during update, or its dense tree may already hold it without its ancestors
             if (changed || m_bubble_up_unchanged_pages) {
                 // If we haven't already done so, add changed address range to list
                 try_push_back(changed_ars, ar_index);

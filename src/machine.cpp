@@ -784,6 +784,8 @@ void machine::replace_memory_range(const memory_range_config &config) {
     // Write TLB slots may hold the only dirty marks of the range being dropped, so they go to it first
     mark_write_tlb_dirty_pages();
     m_ars.replace(replacement);
+    // The dense tree that came with the replacement may hold page hashes without their ancestors
+    m_ht.require_bubble_up_unchanged_pages();
     // The current configuration records the replacement, so store sees it.
     *existing_backing_store = std::move(replacement.backing_store);
     // Cached host pointers must be rebuilt for the new mapping.

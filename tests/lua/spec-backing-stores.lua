@@ -1646,6 +1646,139 @@ describe("backing stores", function()
         end
     end)
 
+    describe("replacement with a dense tree whose ancestors are stale", function()
+        local drive_start = 0x90000000
+        local page_size = 0x1000
+        local drive_length = 4 * page_size
+        local hash_size = cartesi.HASH_SIZE
+        local inner_log2_size = cartesi.HASH_TREE_LOG2_PAGE_SIZE + 1
+        local abcd = string.rep("A", page_size)
+            .. string.rep("B", page_size)
+            .. string.rep("C", page_size)
+            .. string.rep("D", page_size)
+        local ebcd = string.rep("E", page_size) .. abcd:sub(page_size + 1)
+
+        local function make_config()
+            return {
+                ram = { length = page_size },
+                flash_drive = { { start = drive_start, length = drive_length } },
+                hash_tree = { hash_function = "keccak256", phtc_size = 32 },
+            }
+        end
+
+        local function drive_filename(directory, extension)
+            return string.format("%s/%016x-%x.%s", directory, drive_start, drive_length, extension)
+        end
+
+        -- Hashes of a machine whose drive held the data from the start, stored with clean trees when asked to
+        local function make_reference(data, directory)
+            local machine <close> = cartesi.machine(make_config())
+            machine:write_memory(drive_start, data)
+            local hashes = {
+                root = machine:get_root_hash(),
+                inner = machine:get_node_hash(drive_start, inner_log2_size),
+                page = machine:get_node_hash(drive_start, cartesi.HASH_TREE_LOG2_PAGE_SIZE),
+            }
+            if directory then
+                machine:store(directory, cartesi.SHARING_ALL)
+            end
+            return hashes
+        end
+
+        -- The dense tree of the 4-page drive holds 8 hashes: an unused one, the root, 2 inner nodes, and 4 pages
+        local function write_dht_with_stale_ancestors(directory, filename)
+            local dht = filesystem.read_file(drive_filename(directory, "dht"))
+            expect.equal(#dht, 8 * hash_size)
+            local stale = string.rep("\x5a", 3 * hash_size)
+            filesystem.write_file(dht:sub(1, hash_size) .. stale .. dht:sub(4 * hash_size + 1), filename)
+        end
+
+        -- Replaces the drive after the machine has updated its hash tree
+        local function replace_after_update(machine, backing_store)
+            machine:get_root_hash()
+            machine:replace_memory_range({ start = drive_start, length = drive_length, backing_store = backing_store })
+        end
+
+        local function expect_hashes(machine, reference)
+            expect.equal(machine:get_root_hash(), reference.root)
+            expect.equal(machine:get_root_hash(), tests_util.calculate_emulator_hash(machine))
+            expect.equal(machine:get_node_hash(drive_start, inner_log2_size), reference.inner)
+        end
+
+        for _, with_dpt in ipairs({ false, true }) do
+            it("should rehash them when all pages are marked dirty (dpt=" .. tostring(with_dpt) .. ")", function()
+                local _ <close>, directory = tests_util.scope_temp_pathname()
+                local reference = make_reference(abcd, directory)
+                local _ <close> = tests_util.scope_exit(function()
+                    cartesi.machine:remove_stored(directory)
+                end)
+                local _ <close>, dht_filename = tests_util.scope_temp_pathname()
+                write_dht_with_stale_ancestors(directory, dht_filename)
+                local machine <close> = cartesi.machine(make_config())
+                replace_after_update(machine, {
+                    data_filename = drive_filename(directory, "bin"),
+                    dht_filename = dht_filename,
+                    dpt_filename = with_dpt and drive_filename(directory, "dpt") or nil,
+                    mark_pages_dirty = with_dpt,
+                })
+                expect_hashes(machine, reference)
+            end)
+        end
+
+        it("should rehash them for the pages its dirty-page tree marks dirty", function()
+            local _ <close>, directory = tests_util.scope_temp_pathname()
+            make_reference(abcd, directory)
+            local _ <close> = tests_util.scope_exit(function()
+                cartesi.machine:remove_stored(directory)
+            end)
+            local reference = make_reference(ebcd)
+            do
+                -- Leave the first page dirty in the stored dirty-page tree, as a failed update would
+                local machine <close> = cartesi.machine(directory, {}, cartesi.SHARING_ALL)
+                machine:write_memory(drive_start, string.rep("E", page_size))
+            end
+            -- Model a failed update saved at clean destruction: the page hash is current, but its ancestors are stale
+            local dht_filename = drive_filename(directory, "dht")
+            local dht = filesystem.read_file(dht_filename)
+            dht = dht:sub(1, 4 * hash_size) .. reference.page .. dht:sub(5 * hash_size + 1)
+            filesystem.write_file(dht, dht_filename)
+            local machine <close> = cartesi.machine(make_config())
+            replace_after_update(machine, {
+                data_filename = drive_filename(directory, "bin"),
+                dht_filename = dht_filename,
+                dpt_filename = drive_filename(directory, "dpt"),
+            })
+            expect_hashes(machine, reference)
+        end)
+
+        it("should store rehashed ancestors after an update", function()
+            local _ <close>, directory = tests_util.scope_temp_pathname()
+            local _ <close>, stored_dir = tests_util.scope_temp_pathname()
+            local reference = make_reference(abcd, directory)
+            local stored = false
+            local _ <close> = tests_util.scope_exit(function()
+                cartesi.machine:remove_stored(directory)
+                if stored then
+                    cartesi.machine:remove_stored(stored_dir)
+                end
+            end)
+            local _ <close>, dht_filename = tests_util.scope_temp_pathname()
+            write_dht_with_stale_ancestors(directory, dht_filename)
+            do
+                local machine <close> = cartesi.machine(make_config())
+                replace_after_update(machine, {
+                    data_filename = drive_filename(directory, "bin"),
+                    dht_filename = dht_filename,
+                })
+                machine:get_root_hash()
+                machine:store(stored_dir, cartesi.SHARING_ALL)
+                stored = true
+            end
+            local machine <close> = cartesi.machine(stored_dir)
+            expect_hashes(machine, reference)
+        end)
+    end)
+
     it("should reject loading stores and clones whose config was not written", function()
         local _ <close>, stored_dir = tests_util.scope_temp_pathname()
         local _ <close>, cloned_dir = tests_util.scope_temp_pathname()

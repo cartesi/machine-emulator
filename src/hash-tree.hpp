@@ -179,6 +179,11 @@ public:
     /// \details Keeps the sparse tree topology, backing-store mappings, and statistics.
     void clear(address_ranges ars) noexcept;
 
+    /// \brief Makes full updates rehash the ancestors of dirty pages with unchanged hashes, until one succeeds.
+    void require_bubble_up_unchanged_pages() noexcept {
+        m_bubble_up_unchanged_pages = true;
+    }
+
     bool update(address_ranges ars);
 
     bool update_words(address_ranges ars, const dirty_words_type &dirty_words);
@@ -261,7 +266,7 @@ private:
     std::array<uint64_t, HASH_TREE_LOG2_ROOT_SIZE> m_dense_node_hashes{};
     /// \brief Whether to rehash ancestors of dirty pages whose hashes did not change, until an update succeeds
     /// \details Stored dense trees left by a failed update may hold the new hashes of dirty
-    /// pages without those of their ancestors.
+    /// pages without those of their ancestors. So may the dense tree of a replaced range.
     bool m_bubble_up_unchanged_pages{true};
 };
 

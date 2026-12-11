@@ -667,6 +667,7 @@ public:
     /// \param config Configuration of the new memory address range.
     /// \details The range can be identified by label, by start and length, or both.
     /// When both label and start/length are given, they must be consistent.
+    /// Fails if the machine was created or loaded with a shared backing store.
     void replace_memory_range(const memory_range_config &config);
 
     /// \brief Receives a cmio request.

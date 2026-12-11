@@ -1843,13 +1843,15 @@ dofile(%q)
 
         local _ <close>, machine_dir = scope_stored_dirname()
         for _, source in ipairs({ "--load=" .. machine_dir .. ",sharing:all", "--create=" .. machine_dir }) do
-            run_fail({
-                source,
-                "--revert-mode=stored",
-                "--replace-memory-range=label:input",
-                "--max-mcycle=0",
-                "--no-init-splash",
-            }, "cannot be combined with %-%-replace%-memory%-range")
+            for _, revert_mode in ipairs({ "stored", "none" }) do
+                run_fail({
+                    source,
+                    "--revert-mode=" .. revert_mode,
+                    "--replace-memory-range=label:input",
+                    "--max-mcycle=0",
+                    "--no-init-splash",
+                }, "sharing:all cannot be combined with %-%-replace%-memory%-range")
+            end
         end
     end)
 

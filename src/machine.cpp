@@ -734,6 +734,10 @@ void machine::sync_stored(const std::string &dir) {
 }
 
 void machine::replace_memory_range(const memory_range_config &config) {
+    // The files such a machine keeps changing would not record the replacement
+    if (m_initial_c.has_shared_backing_store()) {
+        throw std::runtime_error{"cannot replace memory ranges of machines that started with shared backing stores"};
+    }
     const bool by_label = !config.label.empty();
     if (!by_label) {
         const bool missing_start = config.start == UINT64_C(-1);

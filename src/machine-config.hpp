@@ -245,24 +245,39 @@ struct machine_config final {
     /// fixed label starting with a dot, which no user label can match, and an empty auto label.
     template <typename F>
     void for_each_backing_store(const F &f) {
-        f(".ram", "", AR_RAM_START, ram.length, ram.backing_store);
-        f(".dtb", "", AR_DTB_START, AR_DTB_LENGTH, dtb.backing_store);
-        for (size_t i = 0; i < flash_drive.size(); ++i) {
-            auto &d = flash_drive[i];
+        for_each_backing_store_impl(*this, f);
+    }
+
+    /// \brief Calls a function for each address range with a backing store, without allowing changes
+    template <typename F>
+    void for_each_backing_store(const F &f) const {
+        for_each_backing_store_impl(*this, f);
+    }
+
+    /// \brief Implements for_each_backing_store for const and non-const configs
+    template <typename C, typename F>
+    static void for_each_backing_store_impl(C &c, const F &f) {
+        f(".ram", "", AR_RAM_START, c.ram.length, c.ram.backing_store);
+        f(".dtb", "", AR_DTB_START, AR_DTB_LENGTH, c.dtb.backing_store);
+        for (size_t i = 0; i < c.flash_drive.size(); ++i) {
+            auto &d = c.flash_drive[i];
             f(d.label, "flashdrive" + std::to_string(i), d.start, d.length, d.backing_store);
         }
-        for (size_t i = 0; i < nvram.size(); ++i) {
-            auto &n = nvram[i];
+        for (size_t i = 0; i < c.nvram.size(); ++i) {
+            auto &n = c.nvram[i];
             f(n.label, "nvram" + std::to_string(i), n.start, n.length, n.backing_store);
         }
-        f(".shadow-state", "", AR_SHADOW_STATE_START, AR_SHADOW_STATE_LENGTH, processor.backing_store);
-        f(".cmio-rx-buffer", "", AR_CMIO_RX_BUFFER_START, AR_CMIO_RX_BUFFER_LENGTH, cmio.rx_buffer.backing_store);
-        f(".cmio-tx-buffer", "", AR_CMIO_TX_BUFFER_START, AR_CMIO_TX_BUFFER_LENGTH, cmio.tx_buffer.backing_store);
-        f(".pmas", "", AR_PMAS_START, AR_PMAS_LENGTH, pmas.backing_store);
+        f(".shadow-state", "", AR_SHADOW_STATE_START, AR_SHADOW_STATE_LENGTH, c.processor.backing_store);
+        f(".cmio-rx-buffer", "", AR_CMIO_RX_BUFFER_START, AR_CMIO_RX_BUFFER_LENGTH, c.cmio.rx_buffer.backing_store);
+        f(".cmio-tx-buffer", "", AR_CMIO_TX_BUFFER_START, AR_CMIO_TX_BUFFER_LENGTH, c.cmio.tx_buffer.backing_store);
+        f(".pmas", "", AR_PMAS_START, AR_PMAS_LENGTH, c.pmas.backing_store);
         f(".uarch-shadow-state", "", AR_SHADOW_UARCH_STATE_START, AR_SHADOW_UARCH_STATE_LENGTH,
-            uarch.processor.backing_store);
-        f(".uarch-ram", "", AR_UARCH_RAM_START, AR_UARCH_RAM_LENGTH, uarch.ram.backing_store);
+            c.uarch.processor.backing_store);
+        f(".uarch-ram", "", AR_UARCH_RAM_START, AR_UARCH_RAM_LENGTH, c.uarch.ram.backing_store);
     }
+
+    /// \brief Returns whether the hash tree or any address range has a shared backing store
+    bool has_shared_backing_store() const;
 
     /// \brief Adjust backing stores to point to the directory
     /// \param dir Directory where "config" is stored

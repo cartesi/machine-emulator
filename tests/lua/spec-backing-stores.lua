@@ -759,6 +759,79 @@ describe("backing stores", function()
         end
     end)
 
+    it("should refuse to replace memory ranges of machines that started with shared backing stores", function()
+        local flash_start = 0x0080000000000000
+        local replacement = { start = flash_start, length = 0x2000 }
+        local function expect_refusal(machine)
+            local root_hash = machine:get_root_hash()
+            expect.fail(function()
+                machine:replace_memory_range(replacement)
+            end, "cannot replace memory ranges of machines that started with shared backing stores")
+            expect.equal(machine:get_root_hash(), root_hash)
+        end
+        local _ <close>, stored_dirname = tests_util.scope_temp_pathname()
+        local stored = false
+        local _ <close> = tests_util.scope_exit(function()
+            if stored then
+                cartesi.machine:remove_stored(stored_dirname)
+            end
+        end)
+        do
+            local machine <close> = cartesi.machine(base_machine_config, {}, stored_dirname)
+            stored = true
+            expect_refusal(machine)
+        end
+        do
+            local machine <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_ALL)
+            expect_refusal(machine)
+        end
+        do
+            -- The stored config shares nothing, whatever the machine that created the directory did
+            local machine <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_CONFIG)
+            machine:replace_memory_range(replacement)
+        end
+        local _ <close>, data_filename = filesystem.write_scope_temp_file(string.rep("\0", 0x2000))
+        local shared_backing_store = { data_filename = data_filename, shared = true }
+        do
+            local machine <close> = cartesi.machine({
+                ram = base_machine_config.ram,
+                flash_drive = {
+                    { start = flash_start, length = 0x2000 },
+                    { start = flash_start + 0x2000, length = 0x2000, backing_store = shared_backing_store },
+                },
+            }, {})
+            expect_refusal(machine)
+        end
+        do
+            local _ <close>, prefix = tests_util.scope_temp_pathname()
+            local hash_tree_config = {
+                phtc_size = 32,
+                shared = true,
+                create = true,
+                sht_filename = prefix .. ".sht",
+                phtc_filename = prefix .. ".phtc",
+            }
+            local created = false
+            local _ <close> = tests_util.scope_exit(function()
+                if created then
+                    filesystem.remove_file(hash_tree_config.sht_filename)
+                    filesystem.remove_file(hash_tree_config.phtc_filename)
+                end
+            end)
+            local machine <close> = cartesi.machine({
+                ram = base_machine_config.ram,
+                flash_drive = { { start = flash_start, length = 0x2000 } },
+                hash_tree = hash_tree_config,
+            }, {})
+            created = true
+            expect_refusal(machine)
+        end
+        -- A replacement may itself be shared, and does not stop later replacements
+        local machine <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_NONE)
+        machine:replace_memory_range({ start = flash_start, length = 0x2000, backing_store = shared_backing_store })
+        machine:replace_memory_range(replacement)
+    end)
+
     -- A guest store marks its page dirty only in its write TLB slot until the slot is flushed. A replacement must
     -- flush the slots into the range it drops. Otherwise a later flush marks the page in the replacement, and the
     -- hash tree of a shared range misses the store.
@@ -780,9 +853,20 @@ describe("backing stores", function()
         local _ <close> = tests_util.scope_exit(function()
             cartesi.machine:remove_stored(stored_dirname)
         end)
+        local prefix = stored_dirname .. "/0090000000000000-1000"
+        local _ <close>, data_filename = filesystem.write_scope_temp_file(filesystem.read_file(prefix .. ".bin"))
+        local _ <close>, dht_filename = filesystem.write_scope_temp_file(filesystem.read_file(prefix .. ".dht"))
+        local _ <close>, dpt_filename = filesystem.write_scope_temp_file(filesystem.read_file(prefix .. ".dpt"))
+        local backing_store = {
+            data_filename = data_filename,
+            dht_filename = dht_filename,
+            dpt_filename = dpt_filename,
+            shared = true,
+        }
         do
-            local machine <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_ALL)
-            -- The stored dirty page tree is clean, so only the pending mark records the store
+            local machine <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_NONE)
+            machine:replace_memory_range({ start = nvram_start, length = 0x1000, backing_store = backing_store })
+            -- The supplied dirty page tree is clean, so only the pending mark records the store
             machine:get_root_hash()
             expect.equal(machine:run(cartesi.MCYCLE_MAX), cartesi.BREAK_REASON_YIELDED_MANUALLY)
             machine:replace_memory_range({ start = nvram_start, length = 0x1000 })
@@ -790,11 +874,18 @@ describe("backing stores", function()
             machine:write_reg("iflags_Y", 0)
             expect.equal(machine:run(cartesi.MCYCLE_MAX), cartesi.BREAK_REASON_HALTED)
         end
+        backing_store.shared = false
         local machine <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_NONE)
-        local rebuilt <close> = cartesi.machine(stored_dirname, { clear_hash_tree = true }, cartesi.SHARING_NONE)
+        machine:replace_memory_range({ start = nvram_start, length = 0x1000, backing_store = backing_store })
+        local rebuilt <close> = cartesi.machine(stored_dirname, {}, cartesi.SHARING_NONE)
+        rebuilt:replace_memory_range({
+            start = nvram_start,
+            length = 0x1000,
+            backing_store = { data_filename = data_filename },
+        })
         expect.equal(machine:read_word(nvram_start), word)
-        expect.truthy(machine:verify_hash_tree())
         expect.equal(machine:get_root_hash(), rebuilt:get_root_hash())
+        expect.truthy(machine:verify_hash_tree())
     end)
 
     it("should replace memory ranges by label", function()
@@ -1360,46 +1451,6 @@ describe("backing stores", function()
                 )
             end
         end
-
-        it("should not reuse pages left stale by a range replacement on a shared cache", function()
-            local _ <close>, original_dir = tests_util.scope_temp_pathname()
-            local _ <close>, replacement_dir = tests_util.scope_temp_pathname()
-            do
-                local machine <close> = cartesi.machine(make_config("keccak256", 256))
-                initialize(machine, "A")
-                machine:get_root_hash()
-                machine:store(original_dir, cartesi.SHARING_ALL)
-                machine:write_memory(drive_start, string.rep("B", 2 * page_size))
-                machine:get_root_hash()
-                machine:store(replacement_dir, cartesi.SHARING_ALL)
-            end
-            local _ <close> = tests_util.scope_exit(function()
-                cartesi.machine:remove_stored(original_dir)
-                cartesi.machine:remove_stored(replacement_dir)
-            end)
-            -- The replacement's pages enter the stored cache, but the stored drive keeps the original contents
-            do
-                local machine <close> = cartesi.machine(original_dir, {}, cartesi.SHARING_ALL)
-                machine:get_node_hash(drive_start, cartesi.HASH_TREE_LOG2_WORD_SIZE)
-                local prefix = replacement_dir .. "/0000000090000000-2000"
-                machine:replace_memory_range({
-                    start = drive_start,
-                    length = 2 * page_size,
-                    backing_store = {
-                        data_filename = prefix .. ".bin",
-                        dht_filename = prefix .. ".dht",
-                        dpt_filename = prefix .. ".dpt",
-                    },
-                })
-                expect_word(machine, drive_start, "B", "keccak256")
-                expect_word(machine, drive_start + page_size, "B", "keccak256")
-            end
-            expect_uarch_hashes(original_dir, cartesi.SHARING_NONE)
-            local machine <close> = cartesi.machine(original_dir, {}, cartesi.SHARING_NONE)
-            expect_word(machine, drive_start, "A", "keccak256")
-            expect_word(machine, drive_start + page_size, "A", "keccak256")
-            expect.equal(machine:get_root_hash(), tests_util.calculate_emulator_hash(machine))
-        end)
 
         it("should collect correct uarch hashes after clean range replacement", function()
             local _ <close>, original_dir = tests_util.scope_temp_pathname()

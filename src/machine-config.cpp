@@ -122,6 +122,13 @@ machine_config &machine_config::adjust_backing_stores(const std::string &dir, sh
     return *this;
 }
 
+bool machine_config::has_shared_backing_store() const {
+    bool shared = hash_tree.shared;
+    for_each_backing_store([&shared](std::string_view, std::string_view, uint64_t, uint64_t,
+                               const backing_store_config &c) { shared = shared || c.shared; });
+    return shared;
+}
+
 machine_config machine_config::load(const std::string &dir, sharing_mode sharing) {
     if (dir.empty()) {
         throw std::invalid_argument{"directory name cannot be empty"};

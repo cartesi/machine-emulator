@@ -366,6 +366,7 @@ where options are:
   --replace-memory-range=<key>:<value>[,<key>:<value>[,...]...]
     replaces an existing memory range right after machine instantiation.
     (typically used in conjunction with the --load=<directory> option.)
+    cannot be used on a machine created or loaded with shared backing stores.
 
     <key>:<value> is one of
         label:<string>
@@ -3014,10 +3015,12 @@ if stored_sharing and stored_sharing ~= cartesi.SHARING_NONE then
         "shared stored machines require --revert-mode=stored or none"
     )
 end
+if stored_sharing == cartesi.SHARING_ALL then
+    assert(#cmdline.memory_range_replace == 0, "sharing:all cannot be combined with --replace-memory-range")
+end
 if cmdline.revert_mode == "stored" then
     assertf(cmdline.load_dir or cmdline.create_dir, "--revert-mode=stored requires --load or --create")
     assert(stored_sharing == cartesi.SHARING_ALL, "--revert-mode=stored requires sharing:all")
-    assert(#cmdline.memory_range_replace == 0, "--revert-mode=stored cannot be combined with --replace-memory-range")
 end
 
 local function wants_computation_hash()
